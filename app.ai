@@ -1,0 +1,131 @@
+from flask import Flask, render_template, request, redirect
+import sqlite3
+from datetime import datetime
+
+app = Flask(__name__)
+DB = "tournament.db"
+
+# ------------------ DB Setup ------------------
+def init_db():
+    conn = sqlite3.connect(DB)
+    cur = conn.cursor()
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS teams (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT UNIQUE NOT NULL
+    );
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS matches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        team_a INTEGER,
+        team_b INTEGER,
+        scheduled_at TEXT,
+        score_a INTEGER,
+        score_b INTEGER,
+        winner INTEGER,
+        round TEXT,
+        FOREIGN KEY(team_a) REFERENCES teams(id),
+        FOREIGN KEY(team_b) REFERENCES teams(id)
+    );
+    """)
+
+    conn.commit()
+    conn.close()
+
+init_db()
+
+def query(sql, params=(), fetch=False):
+    conn = sqlite3.connect(DB)
+    cur = conn.cursor()
+    cur.execute(sql, params)
+    conn.commit()
+    if fetch:
+        data = cur.fetchall()
+        conn.close()
+        return data
+    conn.close()
+
+
+# ------------------ ROUTES ------------------
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+@app.route("/teams")
+def teams():
+    data = query("SELECT id,name FROM teams ORDER BY id", fetch=True)
+    return render_template("teams.html", teams=data)
+
+@app.route("/teams/add", methods=["POST"])
+def add_team():
+    name = request.form["name"].strip()
+    if name:
+        try:
+            query("INSERT INTO teams (name) VALUES (?)", (name,))
+        except:
+            pass
+    return redirect("/teams")
+
+@app.route("/teams/delete/<int:tid>")
+def delete_team(tid):
+    query("DELETE FROM teams WHERE id=?", (tid,))
+    return redirect("/teams")
+
+@app.route("/schedule")
+def schedule():
+    data = query("""
+        SELECT m.id, t1.name, t2.name, m.scheduled_at, m.score_a, m.score_b
+        FROM matches m
+        LEFT JOIN teams t1 ON m.team_a = t1.id
+        LEFT JOIN teams t2 ON m.team_b = t2.id
+        ORDER BY m.id
+    """, fetch=True)
+    return render_template("schedule.html", matches=data)
+
+@app.route("/schedule/update/<int:mid>", methods=["POST"])
+def update_match(mid):
+    sa = request.form["score_a"]
+    sb = request.form["score_b"]
+    query("""
+        UPDATE matches SET score_a=?, score_b=? WHERE id=?
+    """, (sa, sb, mid))
+    return redirect("/schedule")
+
+@app.route("/generate")
+def generate():
+    teams = query("SELECT id FROM teams", fetch=True)
+    ids = [t[0] for t in teams]
+
+    # Clear matches
+    query("DELETE FROM matches")
+
+    # Round robin
+    n = len(ids)
+    if n < 2:
+        return "Minimal 2 tim!"
+
+    if n % 2 == 1:
+        ids.append(None)
+
+    total = len(ids)
+    rounds = total - 1
+    half = total // 2
+
+    for r in range(rounds):
+        for i in range(half):
+            a = ids[i]
+            b = ids[total - 1 - i]
+
+            query("INSERT INTO matches (team_a,team_b,round) VALUES (?,?,?)",
+                  (a, b, f"R{r+1}"))
+        ids = [ids[0]] + [ids[-1]] + ids[1:-1]
+
+    return redirect("/schedule")
+
+
+# ------------------ RUN SERVER ------------------
+if __name__ == "__main__":
+    app.run(debug=True, host="0.0.0.0", port=5000)
